@@ -3,94 +3,90 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-class LayerNorm(nn.Module):
-    """LayerNorm that optionally supports bias. PyTorch's LayerNorm always has bias."""
-    def __init__(self, ndim, bias):
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(ndim))
-        self.bias = nn.Parameter(torch.zeros(ndim)) if bias else None
-
-    def forward(self, x):
-        return F.layer_norm(x, self.weight.shape, self.weight, self.bias, 1e-5)
-
 class CausalSelfAttention(nn.Module):
     def __init__(self, config):
         super().__init__()
-        assert config.n_embd % config.n_head == 0
-        # Key, query, value projections for all heads, but in a batch
-        self.c_attn = nn.Linear(config.n_embd, 3 * config.n_embd, bias=config.bias)
-        # Output projection
-        self.c_proj = nn.Linear(config.n_embd, config.n_embd, bias=config.bias)
-        # Regularization
-        self.attn_dropout = nn.Dropout(config.dropout)
-        self.resid_dropout = nn.Dropout(config.dropout)
-        
+        if config.n_embd % config.n_head != 0:
+            raise ValueError("n_embd must be divisible by n_head")
+
         self.n_head = config.n_head
-        self.n_embd = config.n_embd
+        self.head_size = config.n_embd // config.n_head
         self.dropout = config.dropout
-        
-        # Flash Attention support in PyTorch 2.0+
-        self.flash = hasattr(F, 'scaled_dot_product_attention')
-        if not self.flash:
-            # Manual causal mask buffer
-            self.register_buffer("bias", torch.tril(torch.ones(config.block_size, config.block_size))
-                                       .view(1, 1, config.block_size, config.block_size))
+
+        self.qkv_projection = nn.Linear(config.n_embd, 3 * config.n_embd, bias=config.bias)
+        self.output_projection = nn.Linear(config.n_embd, config.n_embd, bias=config.bias)
+
+        self.attention_dropout = nn.Dropout(config.dropout)
+        self.output_dropout = nn.Dropout(config.dropout)
+
+        # This mask prevents each token from looking at future tokens.
+        causal_mask = torch.tril(torch.ones(config.context_length, config.context_length))
+        self.register_buffer("causal_mask", causal_mask.view(1, 1, config.context_length, config.context_length))
 
     def forward(self, x):
-        B, T, C = x.size() # batch size, sequence length, embedding dimensionality (n_embd)
+        batch_size, sequence_length, embedding_dim = x.shape
 
-        # Calculate query, key, values for all heads in batch and move head forward to be the batch dim
-        q, k, v = self.c_attn(x).split(self.n_embd, dim=2)
-        k = k.view(B, T, self.n_head, C // self.n_head).transpose(1, 2) # (B, nh, T, hs)
-        q = q.view(B, T, self.n_head, C // self.n_head).transpose(1, 2) # (B, nh, T, hs)
-        v = v.view(B, T, self.n_head, C // self.n_head).transpose(1, 2) # (B, nh, T, hs)
+        queries, keys, values = self.qkv_projection(x).chunk(3, dim=-1)
 
-        # Causal self-attention; Self-attend: (B, nh, T, hs) x (B, nh, hs, T) -> (B, nh, T, T)
-        if self.flash:
-            # Efficient Flash Attention implementation
-            y = F.scaled_dot_product_attention(
-                q, k, v, 
-                attn_mask=None, 
-                dropout_p=self.dropout if self.training else 0.0, 
-                is_causal=True
+        queries = self._split_heads(queries, batch_size, sequence_length)
+        keys = self._split_heads(keys, batch_size, sequence_length)
+        values = self._split_heads(values, batch_size, sequence_length)
+
+        if hasattr(F, "scaled_dot_product_attention"):
+            attention_output = F.scaled_dot_product_attention(
+                queries,
+                keys,
+                values,
+                dropout_p=self.dropout if self.training else 0.0,
+                is_causal=True,
             )
         else:
-            # Manual implementation if PyTorch Flash Attention is unavailable
-            att = (q @ k.transpose(-2, -1)) * (1.0 / math.sqrt(k.size(-1)))
-            att = att.masked_fill(self.bias[:, :, :T, :T] == 0, float('-inf'))
-            att = F.softmax(att, dim=-1)
-            att = self.attn_dropout(att)
-            y = att @ v # (B, nh, T, T) x (B, nh, T, hs) -> (B, nh, T, hs)
+            attention_scores = queries @ keys.transpose(-2, -1)
+            attention_scores = attention_scores / math.sqrt(self.head_size)
+            attention_scores = attention_scores.masked_fill(
+                self.causal_mask[:, :, :sequence_length, :sequence_length] == 0,
+                float("-inf"),
+            )
+            attention_weights = F.softmax(attention_scores, dim=-1)
+            attention_weights = self.attention_dropout(attention_weights)
+            attention_output = attention_weights @ values
 
-        # Re-assemble all head outputs side-by-side
-        y = y.transpose(1, 2).contiguous().view(B, T, C)
+        attention_output = self._merge_heads(attention_output, batch_size, sequence_length, embedding_dim)
+        return self.output_dropout(self.output_projection(attention_output))
 
-        # Output projection
-        y = self.resid_dropout(self.c_proj(y))
-        return y
+    def _split_heads(self, x, batch_size, sequence_length):
+        x = x.view(batch_size, sequence_length, self.n_head, self.head_size)
+        return x.transpose(1, 2)
+
+    def _merge_heads(self, x, batch_size, sequence_length, embedding_dim):
+        x = x.transpose(1, 2).contiguous()
+        return x.view(batch_size, sequence_length, embedding_dim)
 
 class MLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.c_fc = nn.Linear(config.n_embd, 4 * config.n_embd, bias=config.bias)
-        self.gelu = nn.GELU()
-        self.c_proj = nn.Linear(4 * config.n_embd, config.n_embd, bias=config.bias)
+        self.first_linear = nn.Linear(config.n_embd, 4 * config.n_embd, bias=config.bias)
+        self.activation = nn.GELU()
+        self.second_linear = nn.Linear(4 * config.n_embd, config.n_embd, bias=config.bias)
         self.dropout = nn.Dropout(config.dropout)
 
     def forward(self, x):
-        return self.dropout(self.c_proj(self.gelu(self.c_fc(x))))
+        x = self.first_linear(x)
+        x = self.activation(x)
+        x = self.second_linear(x)
+        return self.dropout(x)
 
 class Block(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.ln1 = LayerNorm(config.n_embd, config.bias)
-        self.attn = CausalSelfAttention(config)
-        self.ln2 = LayerNorm(config.n_embd, config.bias)
+        self.attention_norm = nn.LayerNorm(config.n_embd, bias=config.bias)
+        self.attention = CausalSelfAttention(config)
+        self.mlp_norm = nn.LayerNorm(config.n_embd, bias=config.bias)
         self.mlp = MLP(config)
 
     def forward(self, x):
-        x = x + self.attn(self.ln1(x))
-        x = x + self.mlp(self.ln2(x))
+        x = x + self.attention(self.attention_norm(x))
+        x = x + self.mlp(self.mlp_norm(x))
         return x
 
 class GPT(nn.Module):
@@ -98,24 +94,14 @@ class GPT(nn.Module):
         super().__init__()
         self.config = config
 
-        self.transformer = nn.ModuleDict(dict(
-            wte = nn.Embedding(config.vocab_size, config.n_embd),
-            wpe = nn.Embedding(config.block_size, config.n_embd),
-            drop = nn.Dropout(config.dropout),
-            h = nn.ModuleList([Block(config) for _ in range(config.n_layer)]),
-            ln_f = LayerNorm(config.n_embd, config.bias),
-        ))
-        # LM Head
+        self.token_embedding = nn.Embedding(config.vocab_size, config.n_embd)
+        self.position_embedding = nn.Embedding(config.context_length, config.n_embd)
+        self.dropout = nn.Dropout(config.dropout)
+        self.blocks = nn.ModuleList([Block(config) for _ in range(config.n_layer)])
+        self.final_layer_norm = nn.LayerNorm(config.n_embd, bias=config.bias)
         self.lm_head = nn.Linear(config.n_embd, config.vocab_size, bias=False)
-        # Weight tying (helps save parameter count and improves performance)
-        self.transformer.wte.weight = self.lm_head.weight
 
-        # Init all weights
         self.apply(self._init_weights)
-        # Apply special scaled init to the residual projections (as per GPT-2 paper)
-        for pn, p in self.named_parameters():
-            if pn.endswith('c_proj.weight'):
-                nn.init.normal_(p, mean=0.0, std=0.02 / math.sqrt(2 * config.n_layer))
 
     def _init_weights(self, module):
         if isinstance(module, nn.Linear):
@@ -127,51 +113,64 @@ class GPT(nn.Module):
 
     def forward(self, idx, targets=None):
         device = idx.device
-        b, t = idx.size()
-        assert t <= self.config.block_size, f"Cannot forward sequence of length {t}, block size is {self.config.block_size}"
-        
-        # Position indices
-        pos = torch.arange(0, t, dtype=torch.long, device=device)
+        batch_size, sequence_length = idx.shape
+        if sequence_length > self.config.context_length:
+            raise ValueError(
+                f"Cannot forward sequence of length {sequence_length}; "
+                f"context length is {self.config.context_length}"
+            )
 
-        # Forward the transformer blocks
-        tok_emb = self.transformer.wte(idx) # token embeddings of shape (B, T, n_embd)
-        pos_emb = self.transformer.wpe(pos) # position embeddings of shape (T, n_embd)
-        
-        x = self.transformer.drop(tok_emb + pos_emb)
-        for block in self.transformer.h:
+        positions = torch.arange(sequence_length, dtype=torch.long, device=device)
+
+        token_embeddings = self.token_embedding(idx)
+        position_embeddings = self.position_embedding(positions)
+
+        x = self.dropout(token_embeddings + position_embeddings)
+        for block in self.blocks:
             x = block(x)
-        x = self.transformer.ln_f(x)
+        x = self.final_layer_norm(x)
+        logits = self.lm_head(x)
 
         if targets is not None:
-            # If we are training, compute the cross entropy loss
-            logits = self.lm_head(x)
             loss = F.cross_entropy(logits.view(-1, logits.size(-1)), targets.view(-1), ignore_index=-1)
             return logits, loss
-        else:
-            # Inference-time mini-optimization: only compute logits for the final step
-            logits = self.lm_head(x[:, [-1], :]) # shape (B, 1, vocab_size)
-            return logits, None
+
+        return logits, None
 
     @torch.no_grad()
-    def generate(self, idx, max_new_tokens, temperature=1.0, top_k=None):
+    def generate(self, idx, max_new_tokens, temperature=1.0, top_k=None, eos_token_id=None):
         """
         Generate tokens given a conditioning sequence.
         idx: Tensor of shape (B, T)
         """
+        if idx.size(1) > self.config.context_length:
+            print(
+                f"Warning: Prompt length {idx.size(1)} exceeds context length "
+                f"{self.config.context_length}. Truncating."
+            )
+            idx = idx[:, -self.config.context_length:]
+
         for _ in range(max_new_tokens):
-            # Crop context if sequence grows beyond block_size
-            idx_cond = idx if idx.size(1) <= self.config.block_size else idx[:, -self.config.block_size:]
-            logits, _ = self(idx_cond)
-            # Scale by temperature
+            seq_len = idx.size(1)
+
+            if seq_len > self.config.context_length:
+                idx = idx[:, -self.config.context_length:]
+
+            logits, _ = self(idx)
+
+            # Use only the final token's predictions to sample the next token.
             logits = logits[:, -1, :] / temperature
-            # Crop to top k
+
             if top_k is not None:
                 v, _ = torch.topk(logits, min(top_k, logits.size(-1)))
-                logits[logits < v[:, [-1]]] = -float('Inf')
-            # Softmax to get probabilities
+                logits[logits < v[:, [-1]]] = -float("inf")
+
             probs = F.softmax(logits, dim=-1)
-            # Sample next token
             idx_next = torch.multinomial(probs, num_samples=1)
-            # Append next token to context
+
+            if eos_token_id is not None and (idx_next == eos_token_id).all():
+                break
+
             idx = torch.cat((idx, idx_next), dim=1)
+
         return idx

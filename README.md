@@ -16,7 +16,7 @@ The pretraining configurations are optimized to achieve exceptional coherence an
 | **Embedding Dimension (`n_embd`)**| 512 | Width of the transformer representation layers |
 | **Attention Heads (`n_head`)** | 8 | Number of parallel attention heads |
 | **Transformer Layers (`n_layer`)** | 10 | Depth of the causal decoder network |
-| **Context Length (`block_size`)** | 256 | Maximum sequence length (fits average story length) |
+| **Context Length (`context_length`)** | 256 | Maximum sequence length (fits average story length) |
 | **Vocab Size (`vocab_size`)** | 50,257 | Standard GPT-2 token vocabulary |
 | **Batch Size per GPU** | 64 | Micro-batch size per optimization step |
 | **Gradient Accumulation Steps** | 4 | Simulates larger batches without OOM errors |

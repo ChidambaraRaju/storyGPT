@@ -3,9 +3,9 @@ import torch
 from dataclasses import dataclass
 
 @dataclass
-class ModelConfig:
+class GPTConfig:
     vocab_size: int = 50257     # GPT-2 tokenizer vocabulary size
-    block_size: int = 256       # Context length (matches seq_len in diffusion notebook)
+    context_length: int = 256   # Context length (matches seq_len in diffusion notebook)
     n_layer: int = 10           # Number of transformer layers
     n_head: int = 8             # Number of attention heads
     n_embd: int = 512           # Embedding dimension
@@ -24,7 +24,7 @@ class TrainingConfig:
     log_interval: int = 10       # Print training loss every N steps
     
     batch_size: int = 64
-    gradient_accumulation_steps: int = 4 # (batch_size * grad_accum * block_size) = 65,536 tokens per step
+    gradient_accumulation_steps: int = 4 # (batch_size * grad_accum * context_length) = 65,536 tokens per step
     
     # Optimizer settings
     weight_decay: float = 0.1
@@ -47,4 +47,4 @@ class TrainingConfig:
 
 def get_configs():
     """Returns the optimized model and training configurations for storyGPT."""
-    return ModelConfig(), TrainingConfig()
+    return GPTConfig(), TrainingConfig()

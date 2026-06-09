@@ -6,8 +6,8 @@ from tqdm import tqdm
 from contextlib import nullcontext
 from torch.optim.lr_scheduler import LinearLR, SequentialLR, CosineAnnealingLR
 
-from config import get_configs
-from model import GPT, GPTConfig
+from config import get_configs, GPTConfig
+from model import GPT
 
 # 1. Load configuration parameters
 model_cfg, train_cfg = get_configs()
@@ -19,7 +19,7 @@ min_lr = train_cfg.min_lr
 eval_iters = train_cfg.eval_iters
 eval_interval = train_cfg.eval_interval
 batch_size = train_cfg.batch_size
-block_size = model_cfg.block_size
+context_length = model_cfg.context_length
 gradient_accumulation_steps = train_cfg.gradient_accumulation_steps
 
 device = train_cfg.device
@@ -41,9 +41,9 @@ val_data = np.memmap('validation.bin', dtype=np.uint16, mode='r')
 # Helper function to get random batches
 def get_batch(split):
     data = train_data if split == 'train' else val_data
-    ix = torch.randint(len(data) - block_size, (batch_size,))
-    x = torch.stack([torch.from_numpy((data[i:i+block_size]).astype(np.int64)) for i in ix])
-    y = torch.stack([torch.from_numpy((data[i+1:i+1+block_size]).astype(np.int64)) for i in ix])
+    ix = torch.randint(len(data) - context_length, (batch_size,))
+    x = torch.stack([torch.from_numpy((data[i:i+context_length]).astype(np.int64)) for i in ix])
+    y = torch.stack([torch.from_numpy((data[i+1:i+1+context_length]).astype(np.int64)) for i in ix])
     
     if device_type == 'cuda':
         x, y = x.pin_memory().to(device, non_blocking=True), y.pin_memory().to(device, non_blocking=True)
@@ -71,7 +71,7 @@ def estimate_loss(model):
 print("Initializing model...")
 config = GPTConfig(
     vocab_size=model_cfg.vocab_size,
-    block_size=model_cfg.block_size,
+    context_length=model_cfg.context_length,
     n_layer=model_cfg.n_layer,
     n_head=model_cfg.n_head,
     n_embd=model_cfg.n_embd,

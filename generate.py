@@ -3,7 +3,8 @@ import argparse
 import torch
 import tiktoken
 
-from model import GPT, GPTConfig
+from model import GPT
+from config import GPTConfig
 
 def main():
     parser = argparse.ArgumentParser(description="Generate stories using trained storyGPT")
