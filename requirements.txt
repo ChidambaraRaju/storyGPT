@@ -4,3 +4,4 @@ matplotlib
 datasets
 tiktoken
 tqdm
+huggingface_hub

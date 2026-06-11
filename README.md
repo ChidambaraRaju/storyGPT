@@ -36,6 +36,8 @@ storyGPT/
 ├── model.py          # Causal GPT architecture (Attention, MLP, Blocks)
 ├── train.py          # Pretraining loop, validation loops, checkpointing & loss plotting
 ├── generate.py       # Inference script (story generation from prompt)
+├── upload_to_hf.py   # Helper script to create HF repository and upload model weights
+├── requirements.txt  # Python package dependencies
 ├── Agents.md         # Scaling and migration planning document
 └── README.md         # Main project documentation
 ```
@@ -46,6 +48,8 @@ storyGPT/
 - [model.py](file:///D:/Claude%20Code%20Projects/storyGPT/model.py): Implements the `GPT` model architecture (Decoder-only Transformer with optional Flash Attention and tied embeddings).
 - [train.py](file:///D:/Claude%20Code%20Projects/storyGPT/train.py): Standard pretraining script featuring cosine decay scheduler, validation loops, checkpointing, and automatic loss plotting at the end of training.
 - [generate.py](file:///D:/Claude%20Code%20Projects/storyGPT/generate.py): Loads trained model checkpoints and generates text conditioned on custom prompts.
+- [upload_to_hf.py](file:///D:/Claude%20Code%20Projects/storyGPT/upload_to_hf.py): Script to upload model weights, architecture code, and an auto-generated model card to the Hugging Face Hub.
+- [requirements.txt](file:///D:/Claude%20Code%20Projects/storyGPT/requirements.txt): List of dependency libraries required for data processing, training, and hub upload.
 
 ---
 
@@ -81,3 +85,55 @@ Optional arguments:
 - `--temperature`: Control creativity (e.g., `0.7` for focused stories, `1.0` for creative).
 - `--top_k`: Limits sampling vocabulary (default `100`).
 - `--max_new_tokens`: Number of tokens to generate.
+
+### 5. Upload to Hugging Face Hub
+To publish your best model weights and code files to the Hugging Face Hub, run the upload script. Provide your Hugging Face write token using `--token` or the `HF_TOKEN` environment variable:
+
+```bash
+python upload_to_hf.py --repo_id "your-username/storyGPT" --token "your_hf_write_token"
+```
+
+This will automatically create the repository if it doesn't exist, upload the model architecture code (`model.py`, `config.py`), save the best checkpoint, and generate a formatted model card on the hub.
+
+### 6. Programmatic Download & Inference
+Anyone can load and run your model programmatically anywhere without manually cloning the repository:
+
+```python
+import os
+import sys
+import torch
+import tiktoken
+from huggingface_hub import hf_hub_download
+
+# Define repository and destination
+repo_id = "your-username/storyGPT"
+local_dir = "./storyGPT_model"
+os.makedirs(local_dir, exist_ok=True)
+
+# 1. Download model definition, config, and weights
+hf_hub_download(repo_id=repo_id, filename="model.py", local_dir=local_dir)
+hf_hub_download(repo_id=repo_id, filename="config.py", local_dir=local_dir)
+checkpoint_path = hf_hub_download(repo_id=repo_id, filename="checkpoints/storyGPT_best.pt", local_dir=local_dir)
+
+# 2. Dynamically import model definition from downloaded directory
+sys.path.append(local_dir)
+from model import GPT
+
+# 3. Load model weights
+device = "cuda" if torch.cuda.is_available() else "cpu"
+checkpoint = torch.load(checkpoint_path, map_location=device)
+model = GPT(checkpoint['gpt_config'])
+model.load_state_dict(checkpoint['model_state_dict'])
+model.to(device)
+model.eval()
+
+# 4. Generate story
+enc = tiktoken.get_encoding("gpt2")
+prompt = "Once upon a time, there was a little boy named Timmy who found a magic key."
+context = torch.tensor(enc.encode_ordinary(prompt), dtype=torch.long, device=device).unsqueeze(0)
+
+print("Generating...")
+with torch.no_grad():
+    out = model.generate(context, max_new_tokens=200, temperature=0.8, top_k=100)
+    print(enc.decode(out[0].tolist()))
+```
