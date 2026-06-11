@@ -55,7 +55,7 @@ Follow these steps to run data tokenization, pretraining, and inference:
 
 ### 1. Install Dependencies
 ```bash
-pip install torch datasets tiktoken tqdm matplotlib
+pip install -r requirements.txt
 ```
 
 ### 2. Preprocess and Tokenize Data
