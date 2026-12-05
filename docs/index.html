@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StoryGPT: Pretraining a Small Language Model from Scratch on TinyStories</title>
+<meta name="description" content="How StoryGPT, a 57M-parameter decoder-only transformer, was pretrained from scratch on TinyStories: tokenization, memory-mapped data, model design, training, results and release on Hugging Face.">
+<link rel="canonical" href="https://chidambararaju.github.io/storyGPT/">
+<meta property="og:type" content="article">
+<meta property="og:title" content="StoryGPT: Pretraining a Small Language Model from Scratch on TinyStories">
+<meta property="og:description" content="A 57M-parameter language model trained from scratch that writes short, coherent stories. The full pipeline, from raw text to the Hugging Face Hub.">
+<meta property="og:url" content="https://chidambararaju.github.io/storyGPT/">
+<meta property="og:image" content="https://chidambararaju.github.io/storyGPT/assets/cover.png">
+<meta property="og:image:width" content="2560">
+<meta property="og:image:height" content="1280">
+<meta property="og:image:alt" content="StoryGPT: a 57M-parameter language model pretrained from scratch on TinyStories">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0F3B2E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Instrument+Sans:ital,wght@0,400;0,500;0,600;1,400&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --forest: #0F3B2E;
+    --forest-2: #17503F;
+    --mint: #C6F1D6;
+    --amber: #F5B843;
+    --paper: #FBFCF9;
+    --ink: #13261F;
+    --muted: #56685F;
+    --line: #DCE5DF;
+    --chip: #EAF3EE;
+  }
+  * { box-sizing: border-box; }
+  html { font-size: 106.25%; scroll-behavior: smooth; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font-family: "Instrument Sans", system-ui, sans-serif; line-height: 1.68; -webkit-font-smoothing: antialiased; }
+  a { color: var(--forest-2); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  a:hover { text-decoration-thickness: 2px; }
+  :focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; border-radius: 3px; }
+  .skip { position: absolute; left: -999px; top: 0; background: var(--amber); color: var(--ink); padding: 0.5rem 1rem; z-index: 10; }
+  .skip:focus { left: 1rem; top: 1rem; }
+
+  /* ---------- Hero ---------- */
+  .hero { background: var(--forest); color: var(--mint); padding: 4rem 1.5rem 3.25rem; }
+  .hero-inner { max-width: 68rem; margin: 0 auto; }
+  .hero h1 { font-family: "Bricolage Grotesque", sans-serif; font-weight: 800; font-size: clamp(3rem, 9vw, 7rem); line-height: 0.92; letter-spacing: -0.035em; margin: 0 0 0.7rem; color: #fff; }
+  .hero .dek { font-size: clamp(1.05rem, 2vw, 1.25rem); max-width: 36rem; margin: 0 0 2.75rem; color: var(--mint); }
+  .stream { display: flex; flex-wrap: wrap; gap: 0.5rem 0.35rem; align-items: flex-start; min-height: 7.5rem; }
+  .tok { display: inline-flex; flex-direction: column; align-items: flex-start; border-radius: 8px; padding: 0.35rem 0.55rem 0.3rem; background: var(--forest-2); border: 1px solid #2B6A56; }
+  .tok .t { font-family: "Bricolage Grotesque", sans-serif; font-weight: 500; font-size: clamp(1.05rem, 2.4vw, 1.6rem); color: #fff; white-space: pre; line-height: 1.2; }
+  .tok .id { font-family: "JetBrains Mono", monospace; font-size: 0.72rem; color: #8FC7AC; }
+  .tok.gen { background: transparent; border: 1px dashed var(--amber); }
+  .tok.gen .t { color: var(--amber); }
+  .tok.gen .id { color: #D9AE55; }
+  .tok.new { animation: pop .28s ease-out; }
+  @keyframes pop { from { transform: translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
+  .legend { margin-top: 1.3rem; font-size: 0.88rem; color: #9CCDB5; display: flex; gap: 0.5rem 1.6rem; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 0.9rem; height: 0.9rem; border-radius: 3px; vertical-align: -0.12em; margin-right: 0.45rem; }
+  .legend .p { background: var(--forest-2); border: 1px solid #2B6A56; }
+  .legend .g { border: 1px dashed var(--amber); }
+  .links { margin-top: 2.5rem; display: flex; flex-wrap: wrap; gap: 0.75rem; }
+  .links a { color: var(--forest); background: var(--mint); text-decoration: none; font-weight: 600; font-size: 0.95rem; padding: 0.55rem 1rem; border-radius: 8px; }
+  .links a.ghost { background: transparent; color: var(--mint); border: 1px solid #3C7D68; }
+  .links a:hover { background: #fff; color: var(--forest); }
+
+  /* ---------- Layout ---------- */
+  .body { max-width: 68rem; margin: 0 auto; padding: 3.5rem 1.5rem 4rem; display: grid; grid-template-columns: 12rem minmax(0, 40rem); column-gap: 4rem; }
+  .toc { position: sticky; top: 1.5rem; align-self: start; font-size: 0.88rem; }
+  .toc p { font-weight: 600; margin: 0 0 0.5rem; }
+  .toc ol { list-style: none; padding: 0; margin: 0; counter-reset: s; }
+  .toc li { counter-increment: s; padding: 0.28rem 0; }
+  .toc li::before { content: counter(s); font-family: "JetBrains Mono", monospace; font-size: 0.75rem; color: var(--muted); display: inline-block; width: 1.5rem; }
+  .toc a { color: var(--ink); text-decoration: none; }
+  .toc a:hover { text-decoration: underline; }
+  .toc li.on a { font-weight: 600; }
+  .toc li.on::before { color: var(--forest-2); }
+
+  /* ---------- Article type ---------- */
+  article p, article li { max-width: 40rem; }
+  .lede { font-size: 1.2rem; line-height: 1.55; }
+  h2 { font-family: "Bricolage Grotesque", sans-serif; font-weight: 700; font-size: clamp(1.7rem, 3.4vw, 2.1rem); line-height: 1.12; letter-spacing: -0.02em; margin: 4rem 0 1rem; scroll-margin-top: 1.5rem; }
+  h3 { font-family: "Bricolage Grotesque", sans-serif; font-weight: 700; font-size: 1.22rem; line-height: 1.3; margin: 2.2rem 0 0.5rem; }
+  p { margin: 0 0 1.1rem; }
+  .plain { padding-left: 1.2rem; margin: 0 0 1.2rem; }
+  .plain li { margin: 0.3rem 0; }
+  .plain li::marker { color: var(--forest-2); }
+  strong { font-weight: 600; }
+  code { font-family: "JetBrains Mono", monospace; font-variant-ligatures: none; font-size: 0.85em; background: var(--chip); padding: 0.08em 0.35em; border-radius: 5px; overflow-wrap: anywhere; }
+  pre { background: var(--forest); color: #E3F4EA; border-radius: 12px; padding: 1.2rem 1.4rem; overflow-x: auto; font-size: 0.8rem; line-height: 1.65; margin: 1.4rem 0; tab-size: 4; }
+  pre code { background: none; padding: 0; font-size: inherit; color: inherit; overflow-wrap: normal; }
+  pre .k { color: var(--amber); } pre .s { color: #9FE3BC; } pre .c { color: #7FA897; font-style: italic; } pre .n { color: #F7D38C; }
+  .note { border-left: 3px solid var(--amber); padding: 0.2rem 0 0.2rem 1rem; color: var(--muted); font-size: 0.95rem; }
+
+  /* ---------- Pipeline ---------- */
+  .pipe { list-style: none; padding: 0; margin: 1.5rem 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.6rem; counter-reset: p; }
+  .pipe li { counter-increment: p; border: 1px solid var(--line); border-radius: 10px; padding: 0.85rem 0.95rem 0.9rem; background: #fff; }
+  .pipe li::before { content: counter(p); font-family: "JetBrains Mono", monospace; font-size: 0.75rem; color: var(--muted); display: block; }
+  .pipe b { display: block; font-family: "Bricolage Grotesque", sans-serif; font-size: 1.08rem; line-height: 1.3; }
+  .pipe code { font-size: 0.74rem; display: inline-block; margin: 0.2rem 0 0.35rem; }
+  .pipe span { display: block; font-size: 0.86rem; line-height: 1.5; color: var(--muted); }
+
+  /* ---------- Spec table ---------- */
+  .spec { width: 100%; border-collapse: collapse; margin: 1.4rem 0; }
+  .spec th, .spec td { padding: 0.7rem 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: baseline; }
+  .spec th { font-weight: 500; width: 38%; padding-right: 1rem; }
+  .spec td.v { font-family: "Bricolage Grotesque", sans-serif; font-weight: 700; font-size: 1.35rem; width: 18%; white-space: nowrap; padding-right: 1rem; }
+  .spec td.r { color: var(--muted); font-size: 0.92rem; }
+
+  /* ---------- Token math ---------- */
+  .math { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.6rem; margin: 1.4rem 0; }
+  .math div { background: var(--chip); border-radius: 10px; padding: 0.9rem 1rem; }
+  .math b { display: block; font-family: "Bricolage Grotesque", sans-serif; font-weight: 700; font-size: 1.5rem; line-height: 1.15; }
+  .math span { display: block; font-size: 0.86rem; color: var(--muted); line-height: 1.45; margin-top: 0.3rem; }
+
+  /* ---------- Results ---------- */
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.6rem; margin: 1.4rem 0 1.8rem; }
+  .stats div { border-top: 3px solid var(--forest-2); padding-top: 0.6rem; }
+  .stats div:first-child { border-color: var(--amber); }
+  .stats b { display: block; font-family: "Bricolage Grotesque", sans-serif; font-weight: 700; font-size: 1.7rem; line-height: 1.1; }
+  .stats span { display: block; font-size: 0.85rem; color: var(--muted); line-height: 1.4; margin-top: 0.25rem; }
+  figure { margin: 1.6rem 0; }
+  figure img { width: 100%; height: auto; display: block; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+  figcaption { font-size: 0.86rem; color: var(--muted); margin-top: 0.6rem; }
+  .bars { margin: 1.2rem 0 0.6rem; }
+  .bar { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr) 3.6rem; align-items: center; gap: 0.8rem; padding: 0.28rem 0; font-size: 0.88rem; }
+  .bar .s { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; color: var(--muted); }
+  .bar .track { height: 0.7rem; background: #EAF0EC; border-radius: 99px; overflow: hidden; }
+  .bar .fill { height: 100%; background: var(--forest-2); border-radius: 99px; }
+  .bar:last-child .fill { background: var(--amber); }
+  .bar .v { font-family: "JetBrains Mono", monospace; text-align: right; }
+  .barcap { font-size: 0.86rem; color: var(--muted); }
+
+  /* ---------- Stories ---------- */
+  .story { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 1.5rem 1.6rem; margin: 1.4rem 0; }
+  .story .prompt { font-family: "Bricolage Grotesque", sans-serif; font-weight: 700; font-size: 1.3rem; line-height: 1.3; margin: 0 0 0.8rem; }
+  .story p { margin: 0; }
+  .story .gen { background: linear-gradient(transparent 88%, rgba(245,184,67,.55) 88%); }
+  .story-key { font-size: 0.86rem; color: var(--muted); }
+  .story-key i { display: inline-block; width: 1.4rem; height: 0.3rem; background: var(--amber); vertical-align: middle; margin-right: 0.4rem; border-radius: 2px; }
+
+  /* ---------- Decisions ---------- */
+  .decisions { margin: 1.4rem 0; }
+  .decisions div { border-top: 1px solid var(--line); padding: 1.1rem 0 0.4rem; }
+  .decisions h3 { margin: 0 0 0.4rem; }
+
+  .end { margin-top: 4rem; background: var(--forest); color: var(--mint); border-radius: 16px; padding: 1.8rem 2rem; }
+  .end h2 { color: #fff; margin: 0 0 0.8rem; }
+  .end p { max-width: 38rem; }
+  .end a { color: #fff; }
+
+  footer { border-top: 1px solid var(--line); padding: 2rem 1.5rem; text-align: center; color: var(--muted); font-size: 0.85rem; }
+
+  @media (max-width: 900px) {
+    .body { grid-template-columns: minmax(0, 1fr); }
+    .toc { display: none; }
+    .pipe { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 1.2rem; }
+  }
+  @media (max-width: 560px) {
+    .hero { padding-top: 3rem; }
+    .pipe, .math { grid-template-columns: minmax(0, 1fr); }
+    .spec th { width: auto; }
+    .spec td.r { display: none; }
+    .end { padding: 1.4rem 1.2rem; }
+    pre { margin-left: -0.5rem; margin-right: -0.5rem; padding: 1rem; }
+  }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .tok.new { animation: none; } }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the article</a>
+
+<header class="hero">
+  <div class="hero-inner">
+    <h1>StoryGPT</h1>
+    <p class="dek">A 57M-parameter language model pretrained from scratch on TinyStories. Here is how it reads a prompt and writes the rest.</p>
+    <div class="stream" id="stream" role="img" aria-label="The prompt 'Once upon a time there was a king.' split into GPT-2 tokens, followed by the tokens StoryGPT predicted next: 'He lived in a castle and never wanted to get out.'"></div>
+    <div class="legend" aria-hidden="true"><span><i class="p"></i>Your prompt, as GPT-2 token IDs</span><span><i class="g"></i>Tokens StoryGPT predicted</span></div>
+    <div class="links">
+      <a href="https://github.com/ChidambaraRaju/storyGPT">Code on GitHub</a>
+      <a class="ghost" href="https://huggingface.co/justjuu/story-gpt">Model on Hugging Face</a>
+    </div>
+  </div>
+</header>
+
+<div class="body">
+  <nav class="toc" aria-label="Contents">
+    <p>Contents</p>
+    <ol>
+      <li><a href="#pipeline">The pipeline</a></li>
+      <li><a href="#dataset">The dataset</a></li>
+      <li><a href="#model">Model architecture</a></li>
+      <li><a href="#training">Pretraining</a></li>
+      <li><a href="#results">Results</a></li>
+      <li><a href="#stories">Generated stories</a></li>
+      <li><a href="#hub">Hugging Face Hub</a></li>
+      <li><a href="#decisions">Design decisions</a></li>
+    </ol>
+  </nav>
+
+  <main id="main">
+  <article>
+    <p class="lede">Can a language model with only tens of millions of parameters learn grammar, narrative structure, and character consistency? With the right dataset, context length, and training budget, the answer is surprisingly yes.</p>
+    <p>Many tutorials on building GPT-style language models stop at generating toy outputs: character-level text, simple word sequences, or incoherent stories trained on only a tiny fraction of a dataset. While these examples are useful for understanding transformer mechanics, they rarely show how to train a model that keeps a narrative flowing across several sentences.</p>
+    <p><code>StoryGPT</code> is a causal decoder-only Small Language Model (SLM) trained from scratch on the <code>roneneldan/TinyStories</code> dataset. It uses a 10-layer transformer with a 256-token context and sees about 0.82 billion tokens during training. Despite its small size compared to modern foundation models, it learns grammatical structure, narrative progression, and short-form storytelling, and it trains in a few hours on a single NVIDIA A100 GPU.</p>
+    <p>This article walks through the complete engineering pipeline behind <code>StoryGPT</code>: dataset tokenization and memory-mapped storage, transformer design, optimization, checkpointing, and release on the Hugging Face Hub.</p>
+
+    <!-- 1 -->
+    <h2 id="pipeline">From raw text to the Hub</h2>
+    <p>The project is split into small scripts, each with one job. Hyperparameters live in one place, and every later step reads from it.</p>
+    <ol class="pipe">
+      <li><b>Configure</b><code>config.py</code><span><code>GPTConfig</code> holds the model shape, <code>TrainingConfig</code> holds learning rate, batch size and paths.</span></li>
+      <li><b>Tokenize</b><code>prepare_data.py</code><span>Downloads TinyStories, encodes it with GPT-2 BPE and writes <code>train.bin</code> and <code>validation.bin</code>.</span></li>
+      <li><b>Define the model</b><code>model.py</code><span>Token and position embeddings, 10 transformer blocks, a final LayerNorm and the LM head.</span></li>
+      <li><b>Pretrain</b><code>train.py</code><span>AdamW with warmup and cosine decay. Saves the best checkpoint and <code>loss_plot.png</code>.</span></li>
+      <li><b>Generate</b><code>generate.py</code><span>Samples a story from a prompt with temperature and top-k filtering.</span></li>
+      <li><b>Publish</b><code>upload_to_hf.py</code><span>Uploads the weights, model code and a model card to the Hugging Face Hub.</span></li>
+    </ol>
+
+    <!-- 2 -->
+    <h2 id="dataset">The dataset: preparing shards for training</h2>
+    <p>TinyStories contains short stories written with simple vocabulary and sentence structure. That makes it well suited to teaching a small model narrative behavior rather than broad world knowledge.</p>
+    <p>Reading raw text during GPU training is too slow, so <code>prepare_data.py</code> tokenizes everything once up front and stores the result as flat binary files.</p>
+
+    <h3>Tokenization</h3>
+    <p>Instead of training a custom tokenizer, StoryGPT uses the standard GPT-2 byte-pair encoding (BPE) tokenizer from <code>tiktoken</code>, with a vocabulary of 50,257 tokens. The header of this page shows it in action: each word piece becomes one integer ID.</p>
+    <p>To teach the model where one story ends and the next begins, the end-of-text token <code>50256</code> (<code>&lt;|endoftext|&gt;</code>) is appended to every story.</p>
+<pre><code data-lang="python">def process(example):
+    ids = enc.encode_ordinary(example['text'])
+    ids.append(enc.eot_token)  # 50256, marks the end of each story
+    return {'ids': ids, 'len': len(ids)}</code></pre>
+
+    <h3>Memory mapping with <code>np.memmap</code></h3>
+    <p>To avoid loading large token arrays into system memory, each split is written to disk as one contiguous stream of <code>uint16</code> values. The largest token ID is 50,256, which fits in a 16-bit integer, so each token costs only two bytes.</p>
+<pre><code data-lang="python">dtype = np.uint16
+arr = np.memmap(filename, dtype=dtype, mode='w+', shape=(arr_len,))</code></pre>
+    <p>The training split comes to 473,992,236 tokens (about 948 MB) and the validation split to 4,765,918 tokens. During training, <code>train.py</code> opens these files read-only and samples batches by reading random offsets straight from disk, moving only those slices to the GPU. The tokenized shards are also published as <a href="https://huggingface.co/datasets/justjuu/tinystories-gpt2-shards">justjuu/tinystories-gpt2-shards</a>, so you can skip this step.</p>
+
+    <!-- 3 -->
+    <h2 id="model">Model architecture</h2>
+    <p><code>model.py</code> defines a causal, decoder-only Transformer inspired by GPT-2. The implementation favors clarity and modularity, and uses modern PyTorch primitives for speed.</p>
+    <table class="spec">
+      <tr><th scope="row">Parameters</th><td class="v">~57M</td><td class="r">Compact enough to learn short-form stories</td></tr>
+      <tr><th scope="row">Embedding dimension</th><td class="v">512</td><td class="r">Representation capacity of token features</td></tr>
+      <tr><th scope="row">Attention heads</th><td class="v">8</td><td class="r">Each head has 512 / 8 = 64 dimensions</td></tr>
+      <tr><th scope="row">Layers</th><td class="v">10</td><td class="r">Depth to capture narrative structure</td></tr>
+      <tr><th scope="row">Context length</th><td class="v">256</td><td class="r">Covers most TinyStories sequences</td></tr>
+      <tr><th scope="row">Dropout</th><td class="v">0.1</td><td class="r">Regularization to reduce overfitting</td></tr>
+      <tr><th scope="row">Bias</th><td class="v">True</td><td class="r">In linear layers and LayerNorms, as in GPT-2</td></tr>
+    </table>
+
+    <h3>Scaled dot-product attention</h3>
+    <p>Attention uses PyTorch's native <code>scaled_dot_product_attention</code> when it is available:</p>
+<pre><code data-lang="python">if hasattr(F, "scaled_dot_product_attention"):
+    attention_output = F.scaled_dot_product_attention(
+        queries,
+        keys,
+        values,
+        dropout_p=self.dropout if self.training else 0.0,
+        is_causal=True,
+    )</code></pre>
+    <p>This lets PyTorch pick the fastest attention backend for the hardware and software in use. Depending on the GPU and PyTorch version, that may be Flash Attention, memory-efficient attention, or the standard math implementation. When SDPA is unavailable, the model falls back to a hand-written attention with an explicit causal mask, so the code stays both portable and easy to study.</p>
+
+    <!-- 4 -->
+    <h2 id="training">Pretraining</h2>
+    <p>Pretraining from scratch is sensitive to configuration, so the training loop is built to stay stable and reproducible.</p>
+
+    <h3>Batch size and gradient accumulation</h3>
+    <p>Each training step processes 64 sequences of 256 tokens. Gradients are accumulated over 4 steps before the optimizer updates the weights, which gives the effect of a 256-sequence batch without running out of GPU memory.</p>
+    <div class="math">
+      <div><b>16,384</b><span>tokens per step<br>64 sequences × 256 tokens</span></div>
+      <div><b>65,536</b><span>tokens per weight update<br>4 accumulated steps</span></div>
+      <div><b>~0.82B</b><span>tokens over 50,000 steps<br>about 1.7 passes over the data</span></div>
+    </div>
+    <p>Over 50,000 steps the optimizer makes 12,500 weight updates and the model sees 819,200,000 tokens.</p>
+
+    <h3>Optimizer and learning-rate schedule</h3>
+    <p>StoryGPT uses <strong>AdamW</strong> with betas of (0.9, 0.95), weight decay of 0.1, and gradient clipping at 1.0 to keep training stable. The learning rate follows a two-phase schedule built with PyTorch's <code>SequentialLR</code>:</p>
+    <ol class="plain">
+      <li><strong>Linear warmup.</strong> Over the first 1,000 steps (250 weight updates), the learning rate climbs from 0.1% of its peak to the peak of <code>3e-4</code>.</li>
+      <li><strong>Cosine decay.</strong> After warmup, it decays smoothly down to a minimum of <code>3e-5</code>.</li>
+    </ol>
+<pre><code data-lang="python">scheduler_warmup = LinearLR(optimizer, start_factor=0.001, total_iters=warmup_updates)
+scheduler_decay = CosineAnnealingLR(optimizer, T_max=total_updates - warmup_updates, eta_min=min_lr)
+scheduler = SequentialLR(optimizer, schedulers=[scheduler_warmup, scheduler_decay], milestones=[warmup_updates])</code></pre>
+
+    <h3>Mixed-precision training</h3>
+    <p>To get the most out of the GPU, the training script picks a precision automatically:</p>
+    <ul class="plain">
+      <li><strong>bfloat16</strong> on hardware that supports it, such as the NVIDIA A100</li>
+      <li><strong>float16</strong> on older CUDA GPUs</li>
+      <li><strong>float32</strong> on CPU</li>
+    </ul>
+    <p>With float16, PyTorch's <code>GradScaler</code> is turned on to prevent gradient underflow. With bfloat16 no scaling is needed, because bfloat16 keeps the dynamic range of float32 while still saving memory and increasing throughput.</p>
+
+    <h3>Validation and checkpointing</h3>
+    <p>Every 500 steps, the script estimates training and validation loss by averaging 200 random batches from each split. Whenever validation loss reaches a new low, the weights are saved to <code>storyGPT_best.pt</code>. That keeps the version of the model that generalizes best, not just whatever the last step produced.</p>
+
+    <!-- 5 -->
+    <h2 id="results">Results</h2>
+    <p>StoryGPT trained for 50,000 steps on a single A100. The checkpoint with the lowest validation loss became the released model.</p>
+    <div class="stats">
+      <div><b>≈1.44</b><span>final validation loss</span></div>
+      <div><b>≈4.2</b><span>validation perplexity</span></div>
+      <div><b>3–4 h</b><span>training time on one A100</span></div>
+      <div><b>4–5 GB</b><span>GPU memory used</span></div>
+    </div>
+    <p class="note">The final validation loss is read from the loss chart below, so it is approximate. Perplexity is <code>exp(loss)</code>: on average the model is about as unsure as if it were choosing between four equally likely next tokens.</p>
+
+    <h3>Training dynamics</h3>
+    <p>Optimization stayed stable throughout. Validation loss tracks training loss almost exactly, and the two curves only begin to separate slightly near the end. The lack of any large gap suggests the regularization and learning-rate schedule suit this setup.</p>
+    <figure>
+      <img src="assets/loss_plot.png" width="2539" height="1575" alt="Line chart of training loss (green) and validation loss (red) over 99 evaluations, one every 500 steps. Both start near 4.75, fall steeply to about 2.0 by step 5,000, then flatten, ending near 1.42 for training and 1.44 for validation. The two lines overlap almost the whole way." loading="lazy">
+      <figcaption>Training (green) and validation (red) loss, evaluated every 500 steps. The x-axis counts evaluations, so 100 on the axis is step 50,000.</figcaption>
+    </figure>
+    <p>Most of the learning happens early. Validation loss falls by more than half in the first 5,000 steps, then improves slowly for the rest of the run:</p>
+    <div class="bars" role="img" aria-label="Approximate validation loss: about 4.75 at step 500, 2.0 at step 5,000, 1.72 at step 10,000, 1.52 at step 25,000, and 1.44 at step 49,500.">
+      <div class="bar"><span class="s">step 500</span><div class="track"><div class="fill" style="width:100%"></div></div><span class="v">≈4.75</span></div>
+      <div class="bar"><span class="s">step 5k</span><div class="track"><div class="fill" style="width:42.1%"></div></div><span class="v">≈2.0</span></div>
+      <div class="bar"><span class="s">step 10k</span><div class="track"><div class="fill" style="width:36.2%"></div></div><span class="v">≈1.72</span></div>
+      <div class="bar"><span class="s">step 25k</span><div class="track"><div class="fill" style="width:32.0%"></div></div><span class="v">≈1.52</span></div>
+      <div class="bar"><span class="s">step 49.5k</span><div class="track"><div class="fill" style="width:30.3%"></div></div><span class="v">≈1.44</span></div>
+    </div>
+    <p class="barcap">Validation loss at selected steps, read from the chart above.</p>
+
+    <!-- 6 -->
+    <h2 id="stories">Generated stories</h2>
+    <p>Here are two stories written by StoryGPT. Each one started from the prompt shown as its title, and the model wrote the rest.</p>
+    <p class="story-key"><i></i>Underlined text was written by the model.</p>
+    <div class="story">
+      <p class="prompt">Once upon a time there was a king.</p>
+      <p>Once upon a time there was a king.<span class="gen"> He lived in a castle and never wanted to get out. One day, he heard a noise. He looked around and saw a little girl. She was shaking with fear. The king asked her why she was shaking. The girl said she was scared of the loud noise. The king wanted to help her, so he offered her a hand. He said, "Don't be scared. It's just a noise. Just be brave and be brave". The little girl felt much braver and tried to join the king. He held her hand and said, "Let's go together". He took her hand and they went outside. The little girl was so happy. She smiled and hugged the king. They had a wonderful time. From that day forward, they were the greatest of friends.</span></p>
+    </div>
+    <div class="story">
+      <p class="prompt">A little rabbit found a mysterious box.</p>
+      <p>A little rabbit found a mysterious box<span class="gen"> under a bush. The rabbit was very curious. He wanted to know what was in the box. He hopped closer and looked at it. The rabbit said, "I can't open it, but it might be a surprise!" The rabbit tried to open the box, but it was too hard. He asked his friend, a small mouse, to help him. "Can you help me open the box?" the rabbit said. The mouse tried and tried, but he could not open the box. The rabbit and the mouse decided to work together. They jumped and jumped and shook the box. They pulled and pushed until the box opened. Inside, there were many colorful balls inside. The rabbit and the mouse had so much fun playing with the balls. They played together and became the best of friends.</span></p>
+    </div>
+    <p>Both stories keep the same characters from start to finish, introduce a small problem, resolve it, and close with a familiar ending. That is the narrative structure TinyStories teaches, learned from scratch.</p>
+
+    <!-- 7 -->
+    <h2 id="hub">Sharing the model on Hugging Face</h2>
+    <p><code>upload_to_hf.py</code> packages the model code and trained weights and uploads them to the Hugging Face Hub. Running it creates the model repository and writes a model card:</p>
+<pre><code data-lang="bash">python upload_to_hf.py --repo_id "your-username/story-gpt" --token "hf_token"</code></pre>
+
+    <h3>Loading the model in Python</h3>
+    <p>Because the model code ships inside the Hugging Face repository, anyone can run StoryGPT without cloning this project. This snippet downloads it from <a href="https://huggingface.co/justjuu/story-gpt">justjuu/story-gpt</a> and writes a story:</p>
+<pre><code data-lang="python">import os
+import sys
+import torch
+import tiktoken
+from huggingface_hub import hf_hub_download
+
+# Repository and local destination
+repo_id = "justjuu/story-gpt"
+local_dir = "./storyGPT_model"
+os.makedirs(local_dir, exist_ok=True)
+
+# 1. Download the model definition, config and weights
+hf_hub_download(repo_id=repo_id, filename="model.py", local_dir=local_dir)
+hf_hub_download(repo_id=repo_id, filename="config.py", local_dir=local_dir)
+checkpoint_path = hf_hub_download(repo_id=repo_id, filename="checkpoints/storyGPT_best.pt", local_dir=local_dir)
+
+# 2. Import the downloaded model code
+sys.path.append(local_dir)
+from model import GPT
+from config import GPTConfig
+
+# 3. Load the weights
+device = "cuda" if torch.cuda.is_available() else "cpu"
+checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
+config = checkpoint["gpt_config"]
+if isinstance(config, dict):  # the config is stored as a plain dict
+    config = GPTConfig(**config)
+model = GPT(config)
+model.load_state_dict(checkpoint["model_state_dict"])
+model.to(device)
+model.eval()
+
+# 4. Generate a story
+enc = tiktoken.get_encoding("gpt2")
+prompt = "Once upon a time, there was a little boy named Timmy who found a magic key."
+context = torch.tensor(enc.encode_ordinary(prompt), dtype=torch.long, device=device).unsqueeze(0)
+
+print("Generating...")
+with torch.no_grad():
+    out = model.generate(context, max_new_tokens=200, temperature=0.8, top_k=100)
+    print(enc.decode(out[0].tolist()))</code></pre>
+
+    <!-- 8 -->
+    <h2 id="decisions">Design decisions and trade-offs</h2>
+    <div class="decisions">
+      <div>
+        <h3>NumPy memmap instead of PyTorch datasets</h3>
+        <p>Typical PyTorch text loaders keep token sequences in RAM while preparing batches. With hundreds of millions of tokens, that gets expensive and fragile. A NumPy <code>memmap</code> keeps memory use predictable while still giving fast access to any slice of the data.</p>
+      </div>
+      <div>
+        <h3>Pre-LayerNorm instead of Post-LayerNorm</h3>
+        <p>Each block normalizes its input before the attention and MLP sublayers. This improves training stability, especially as depth grows, and is the standard choice in modern decoder-only language models.</p>
+      </div>
+      <div>
+        <h3>GPT-2 BPE instead of a custom tokenizer</h3>
+        <p>Using <code>tiktoken</code>'s GPT-2 tokenizer means there is no custom vocabulary file to ship, which keeps the pipeline portable. It also makes loading and inference simpler, because the tokenizer is widely supported and easy to reproduce.</p>
+      </div>
+      <div>
+        <h3>A 256-token context</h3>
+        <p>256 tokens is long enough to hold most stories in TinyStories while keeping compute manageable. Attention cost grows quickly with sequence length, so doubling the window would raise training cost a lot without a matching benefit on this dataset.</p>
+      </div>
+    </div>
+
+    <section class="end" aria-labelledby="conclusion">
+      <h2 id="conclusion">Conclusion</h2>
+      <p>StoryGPT shows that meaningful language-model pretraining doesn't need billions of parameters. Efficient preprocessing, memory-mapped storage, a modern transformer design, mixed precision and a careful optimization schedule are enough for a small decoder-only model to learn grammar and narrative patterns from a focused dataset.</p>
+      <p>Beyond the model itself, the project is a practical reference for the whole lifecycle of pretraining: from raw text and tokenization through training, evaluation, checkpointing and distribution. If you want to train your own domain-specific small language model, it is a lightweight, reproducible starting point that extends naturally to larger datasets, longer contexts and more advanced architectures.</p>
+      <p>Read the code on <a href="https://github.com/ChidambaraRaju/storyGPT">GitHub</a>, or download the model from <a href="https://huggingface.co/justjuu/story-gpt">Hugging Face</a>.</p>
+    </section>
+  </article>
+  </main>
+</div>
+
+<footer>StoryGPT, a small language model trained from scratch on TinyStories.</footer>
+
+<script>
+  // Header: prompt tokens, then the model's continuation appearing one token at a time.
+  // Token IDs are from tiktoken's GPT-2 encoding.
+  const prompt = [["Once",7454],[" upon",2402],[" a",257],[" time",640],[" there",612],[" was",373],[" a",257],[" king",5822],[".",13]];
+  const gen = [[" He",679],[" lived",5615],[" in",287],[" a",257],[" castle",16669],[" and",290],[" never",1239],[" wanted",2227],[" to",284],[" get",651],[" out",503],[".",13]];
+  const stream = document.getElementById("stream");
+  const chip = ([t, id], cls) => {
+    const d = document.createElement("span");
+    d.className = "tok " + cls;
+    d.setAttribute("aria-hidden", "true");
+    const a = document.createElement("span"); a.className = "t"; a.textContent = t.replace(/^ /, "·");
+    const b = document.createElement("span"); b.className = "id"; b.textContent = id;
+    d.append(a, b);
+    return d;
+  };
+  prompt.forEach(p => stream.appendChild(chip(p, "")));
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    gen.forEach(g => stream.appendChild(chip(g, "gen")));
+  } else {
+    let i = 0;
+    setTimeout(function next() {
+      if (i >= gen.length) return;
+      stream.appendChild(chip(gen[i++], "gen new"));
+      setTimeout(next, 220);
+    }, 900);
+  }
+
+  // Light syntax highlighting for code blocks.
+  const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const rules = {
+    python: /(#[^\n]*)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|\b(import|from|as|if|else|elif|for|in|with|def|return|class|True|False|None|not|and|or|while)\b|\b(\d+(?:\.\d+)?(?:e-?\d+)?)\b/g,
+    bash: /(#[^\n]*)|("(?:[^"\\\n]|\\.)*")|\b(python)\b|(--[\w-]+)/g
+  };
+  document.querySelectorAll("pre code[data-lang]").forEach(el => {
+    const re = rules[el.dataset.lang]; if (!re) return;
+    const src = el.textContent; let out = "", last = 0, m;
+    re.lastIndex = 0;
+    while ((m = re.exec(src))) {
+      out += esc(src.slice(last, m.index));
+      const cls = m[1] ? "c" : m[2] ? "s" : m[3] ? "k" : "n";
+      out += '<span class="' + cls + '">' + esc(m[0]) + "</span>";
+      last = re.lastIndex;
+    }
+    el.innerHTML = out + esc(src.slice(last));
+  });
+
+  // Highlight the current section in the contents list.
+  const items = [...document.querySelectorAll(".toc li")];
+  const setOn = id => items.forEach(l => l.classList.toggle("on", l.querySelector("a").getAttribute("href") === "#" + id));
+  const obs = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) setOn(e.target.id); }), { rootMargin: "0px 0px -70% 0px" });
+  document.querySelectorAll(".toc a").forEach(a => { const h = document.querySelector(a.getAttribute("href")); if (h) obs.observe(h); });
+</script>
+</body>
+</html>

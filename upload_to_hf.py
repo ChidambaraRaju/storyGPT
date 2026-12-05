@@ -110,11 +110,15 @@ checkpoint_path = hf_hub_download(repo_id=repo_id, filename="checkpoints/storyGP
 # 2. Dynamically import model definition from downloaded directory
 sys.path.append(local_dir)
 from model import GPT
+from config import GPTConfig
 
 # 3. Load model weights
 device = "cuda" if torch.cuda.is_available() else "cpu"
-checkpoint = torch.load(checkpoint_path, map_location=device)
-model = GPT(checkpoint['gpt_config'])
+checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
+config = checkpoint['gpt_config']
+if isinstance(config, dict):  # train.py saves the config as a plain dict
+    config = GPTConfig(**config)
+model = GPT(config)
 model.load_state_dict(checkpoint['model_state_dict'])
 model.to(device)
 model.eval()

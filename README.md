@@ -1,8 +1,12 @@
 # storyGPT: Pretraining a Small Language Model (SLM) from Scratch
 
+![StoryGPT: a 57M-parameter language model pretrained from scratch on TinyStories](docs/assets/cover.png)
+
+Read the full write-up: **[StoryGPT: Pretraining a Small Language Model from Scratch on TinyStories](https://chidambararaju.github.io/storyGPT/)**
+
 This repository contains clean, modular, and optimized Python scripts to pretrain a Small Language Model (`storyGPT`) from scratch on the `roneneldan/TinyStories` dataset. 
 
-It is designed as a simple, high-performance, and educational codebase for academic research, utilizing native PyTorch configurations optimized for training on a cloud GPU (e.g., NVIDIA A100). The model trains for ~7 epochs (~3.28 Billion tokens seen) to learn grammar, coherence, and storytelling structure while avoiding overfitting and memorization.
+It is designed as a simple, high-performance, and educational codebase for academic research, utilizing native PyTorch configurations optimized for training on a cloud GPU (e.g., NVIDIA A100). The model trains on ~0.82 billion tokens (~1.7 passes over the 474M-token training split) to learn grammar, coherence, and storytelling structure while avoiding overfitting and memorization.
 
 ---
 
@@ -18,11 +22,11 @@ The pretraining configurations are optimized to achieve exceptional coherence an
 | **Transformer Layers (`n_layer`)** | 10 | Depth of the causal decoder network |
 | **Context Length (`context_length`)** | 256 | Maximum sequence length (fits average story length) |
 | **Vocab Size (`vocab_size`)** | 50,257 | Standard GPT-2 token vocabulary |
-| **Batch Size per GPU** | 64 | Micro-batch size per optimization step |
+| **Batch Size per GPU** | 64 | Micro-batch size per training step (64 × 256 = 16,384 tokens) |
 | **Gradient Accumulation Steps** | 4 | Simulates larger batches without OOM errors |
-| **Effective Batch Size** | 256 sequences | $256 \text{ sequences} \times 256 \text{ tokens} = 65,536 \text{ tokens/step}$ |
-| **Total Training Steps** | 50,000 | Total optimization step iterations |
-| **Total Tokens Processed** | **3.28 Billion** | ~7.1 full passes (epochs) over the dataset |
+| **Effective Batch Size** | 256 sequences | $256 \text{ sequences} \times 256 \text{ tokens} = 65,536 \text{ tokens per optimizer update}$ |
+| **Total Training Steps** | 50,000 | Training-loop steps (12,500 optimizer updates) |
+| **Total Tokens Processed** | **~0.82 Billion** | 50,000 × 16,384 tokens, ~1.7 passes over the 474M-token training split |
 | **Estimated A100 Train Time** | **~3 to 4 hours** | Leveraging native `bfloat16` and Flash Attention |
 
 ---
@@ -106,7 +110,7 @@ import tiktoken
 from huggingface_hub import hf_hub_download
 
 # Define repository and destination
-repo_id = "your-username/storyGPT"
+repo_id = "justjuu/story-gpt"
 local_dir = "./storyGPT_model"
 os.makedirs(local_dir, exist_ok=True)
 
@@ -118,11 +122,15 @@ checkpoint_path = hf_hub_download(repo_id=repo_id, filename="checkpoints/storyGP
 # 2. Dynamically import model definition from downloaded directory
 sys.path.append(local_dir)
 from model import GPT
+from config import GPTConfig
 
 # 3. Load model weights
 device = "cuda" if torch.cuda.is_available() else "cpu"
-checkpoint = torch.load(checkpoint_path, map_location=device)
-model = GPT(checkpoint['gpt_config'])
+checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
+config = checkpoint['gpt_config']
+if isinstance(config, dict):  # train.py saves the config as a plain dict
+    config = GPTConfig(**config)
+model = GPT(config)
 model.load_state_dict(checkpoint['model_state_dict'])
 model.to(device)
 model.eval()
