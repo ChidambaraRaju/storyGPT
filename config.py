@@ -16,7 +16,7 @@ class GPTConfig:
 class TrainingConfig:
     # Hyperparameters
     learning_rate: float = 3e-4  # Peak learning rate
-    max_iters: int = 50000       # Total training steps (yields 3.28B tokens seen)
+    max_iters: int = 50000       # Total training steps (50,000 x 16,384 tokens = ~0.82B tokens seen)
     warmup_steps: int = 1000     # Linear warmup steps
     min_lr: float = 3e-5         # Minimum learning rate (cosine decay target, 10% of peak)
     eval_iters: int = 200        # How many iterations to average loss over in evaluation
@@ -24,7 +24,7 @@ class TrainingConfig:
     log_interval: int = 10       # Print training loss every N steps
     
     batch_size: int = 64
-    gradient_accumulation_steps: int = 4 # (batch_size * grad_accum * context_length) = 65,536 tokens per step
+    gradient_accumulation_steps: int = 4 # (batch_size * grad_accum * context_length) = 65,536 tokens per optimizer update
     
     # Optimizer settings
     weight_decay: float = 0.1
